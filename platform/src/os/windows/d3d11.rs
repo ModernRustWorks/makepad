@@ -105,6 +105,7 @@ use crate::{
                     IDXGISwapChain1,
                     CreateDXGIFactory2,
                     DXGI_SWAP_CHAIN_DESC1,
+                    DXGI_MWA_NO_ALT_ENTER,
                     DXGI_USAGE_RENDER_TARGET_OUTPUT,
                     DXGI_SCALING_NONE,
                     DXGI_SWAP_EFFECT_FLIP_DISCARD,
@@ -554,6 +555,11 @@ impl D3d11Window {
                 None,
                 None,
             ).unwrap();
+            // CrawRAD patch: opt out of DXGI's built-in Alt+Enter
+            // full-screen toggle. Without it Alt+Enter switches the swap
+            // chain and the next `Present(..).unwrap()` panics on
+            // DXGI_ERROR_INVALID_CALL (0x887A0001), killing the app.
+            d3d11_cx.factory.MakeWindowAssociation(win32_window.hwnd, DXGI_MWA_NO_ALT_ENTER).ok();
             
             let swap_texture = swap_chain.GetBuffer(0).unwrap();
             let mut render_target_view = None;
