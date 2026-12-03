@@ -17,6 +17,7 @@ pub mod http;
 
 //pub mod com_sys;
 pub mod d3d11;
+pub mod shader_cache;
 pub mod windows;
 pub mod windows_stdin;
 mod web_socket;

@@ -93,7 +93,7 @@ use crate::{
                     ID3D11Query,
                 },
                 Direct3D::{
-                    Fxc::D3DCompile,
+                    Fxc::{D3DCompile, D3DCreateBlob},
                     ID3DBlob,
                     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
                     D3D_DRIVER_TYPE_UNKNOWN,
@@ -102,10 +102,10 @@ use crate::{
                 Dxgi::{
                     IDXGIFactory2,
                     IDXGIResource,
+                    DXGI_MWA_NO_ALT_ENTER,
                     IDXGISwapChain1,
                     CreateDXGIFactory2,
                     DXGI_SWAP_CHAIN_DESC1,
-                    DXGI_MWA_NO_ALT_ENTER,
                     DXGI_USAGE_RENDER_TARGET_OUTPUT,
                     DXGI_SCALING_NONE,
                     DXGI_SWAP_EFFECT_FLIP_DISCARD,
@@ -458,7 +458,10 @@ impl Cx {
     }
     
     pub (crate) fn hlsl_compile_shaders(&mut self, d3d11_cx: &D3d11Cx) {
+        // CrawRAD patch: counted for the IDE's splash window.
+        crate::shader_progress::asked(self.draw_shaders.compile_set.len());
         for draw_shader_ptr in &self.draw_shaders.compile_set {
+            crate::shader_progress::ready();
             if let Some(item) = self.draw_shaders.ptr_to_item.get(&draw_shader_ptr) {
                 let cx_shader = &mut self.draw_shaders.shaders[item.draw_shader_id];
                 let draw_shader_def = self.shader_registry.draw_shader_defs.get(&draw_shader_ptr);
@@ -1111,6 +1114,15 @@ impl CxOsDrawShader {
         
         fn compile_shader(target: &str, entry: &str, shader: &str) -> Result<ID3DBlob, String> {
             unsafe {
+                // CrawRAD patch: a blob kept from an earlier start
+                // skips `D3DCompile`, which was most of the time to the
+                // first frame.
+                if let Some(bytes) = crate::os::windows::shader_cache::load(target, shader) {
+                    if let Ok(blob) = D3DCreateBlob(bytes.len()) {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), blob.GetBufferPointer() as *mut u8, bytes.len());
+                        return Ok(blob);
+                    }
+                }
                 let shader_bytes = shader.as_bytes();
                 let mut blob = None;
                 let mut errors = None;
@@ -1127,7 +1139,16 @@ impl CxOsDrawShader {
                     &mut blob,
                     Some(&mut errors)
                 ).is_ok() {
-                    return Ok(blob.unwrap());
+                    let blob = blob.unwrap();
+                    if target.starts_with("vs") {
+                        crate::shader_progress::compiled();
+                    }
+                    crate::os::windows::shader_cache::store(
+                        target,
+                        shader,
+                        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()),
+                    );
+                    return Ok(blob);
                 };
                 let error = errors.unwrap();
                 let pointer = error.GetBufferPointer();
