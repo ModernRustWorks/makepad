@@ -209,7 +209,13 @@ impl Win32App {
                 | CS_OWNDC,
             lpfnWndProc: Some(Win32Window::window_class_proc),
             hInstance: unsafe {GetModuleHandleW(None).unwrap().into()},
-            hIcon: unsafe {LoadIconW(None, IDI_WINLOGO).unwrap()}, //h_icon,
+            // The exe's own icon (resource 1) when it embeds one, else the stock one (CrawRAD).
+            hIcon: unsafe {
+                let module: windows::Win32::Foundation::HINSTANCE = GetModuleHandleW(None).unwrap().into();
+                LoadIconW(module, PCWSTR(1 as _))
+                    .or_else(|_| LoadIconW(None, IDI_WINLOGO))
+                    .unwrap()
+            },
             lpszClassName: PCWSTR(window_class_name.as_ptr()),
             hbrBackground: unsafe {CreateSolidBrush(COLORREF(0x3f3f3f3f))},
             ..Default::default()

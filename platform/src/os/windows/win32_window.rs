@@ -306,6 +306,29 @@ pub struct Win32Window {
     pub ignore_wmsize: usize,
     pub hwnd: HWND,
     pub track_mouse_event: bool,
+    /// CrawRAD patch: the high half of a UTF-16 surrogate pair, held
+    /// until its low half arrives in the next WM_CHAR.
+    pub pending_high_surrogate: Option<u16>,
+}
+
+/// CrawRAD patch: one UTF-16 code unit from WM_CHAR, joined with a held
+/// high surrogate when it is the low half; `None` while a pair is incomplete or
+/// for an unpaired half.
+pub fn utf16_unit(pending: &mut Option<u16>, unit: u16) -> Option<String> {
+    match unit {
+        0xD800..=0xDBFF => {
+            *pending = Some(unit);
+            None
+        }
+        0xDC00..=0xDFFF => {
+            let high = pending.take()?;
+            String::from_utf16(&[high, unit]).ok()
+        }
+        _ => {
+            *pending = None;
+            String::from_utf16(&[unit]).ok()
+        }
+    }
 }
 
 impl Win32Window {
@@ -366,6 +389,7 @@ impl Win32Window {
             ignore_wmsize: 0,
             hwnd,
             track_mouse_event: false,
+            pending_high_surrogate: None,
         }
     }
 
@@ -553,27 +577,34 @@ impl Win32Window {
                         KeyCode::KeyV => { // paste
                             if let Ok(()) = OpenClipboard(None) {
                                 let mut data: Vec<u16> = Vec::new();
-                                let h_clipboard_data = GetClipboardData(CF_UNICODETEXT.0 as u32).unwrap();
-                                let h_clipboard_ptr = GlobalLock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)) as *mut u16;
-                                let clipboard_size = GlobalSize(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data));
-                                if clipboard_size > 2 {
-                                    data.resize((clipboard_size >> 1) - 1, 0);
-                                    std::ptr::copy_nonoverlapping(h_clipboard_ptr, data.as_mut_ptr(), data.len());
-                                    GlobalUnlock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)).unwrap();
-                                    CloseClipboard().unwrap();
-                                    if let Ok(utf8) = String::from_utf16(&data) {
-                                        window.do_callback(
-                                            Win32Event::TextInput(TextInputEvent {
-                                                input: utf8,
-                                                was_paste: true,
-                                                replace_last: false
-                                            })
-                                        );
+                                // CrawRAD: a picture alone on the clipboard has no text: a bare
+                                // `unwrap` here took the whole IDE down on Ctrl+V. No text, no paste;
+                                // the key still goes on to the app (the chat pastes the picture).
+                                match GetClipboardData(CF_UNICODETEXT.0 as u32) {
+                                Err(_) => { let _ = CloseClipboard(); }
+                                Ok(h_clipboard_data) => {
+                                    let h_clipboard_ptr = GlobalLock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)) as *mut u16;
+                                    let clipboard_size = GlobalSize(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data));
+                                    if clipboard_size > 2 {
+                                        data.resize((clipboard_size >> 1) - 1, 0);
+                                        std::ptr::copy_nonoverlapping(h_clipboard_ptr, data.as_mut_ptr(), data.len());
+                                        GlobalUnlock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)).unwrap();
+                                        CloseClipboard().unwrap();
+                                        if let Ok(utf8) = String::from_utf16(&data) {
+                                            window.do_callback(
+                                                Win32Event::TextInput(TextInputEvent {
+                                                    input: utf8,
+                                                    was_paste: true,
+                                                    replace_last: false
+                                                })
+                                            );
+                                        }
+                                    }
+                                    else {
+                                        GlobalUnlock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)).unwrap();
+                                        CloseClipboard().unwrap();
                                     }
                                 }
-                                else {
-                                    GlobalUnlock(std::mem::transmute::<_,HGLOBAL>(h_clipboard_data)).unwrap();
-                                    CloseClipboard().unwrap();
                                 }
                             }
                         }
@@ -625,7 +656,10 @@ impl Win32Window {
                 
             },
             WM_CHAR => {
-                if let Ok(utf8) = String::from_utf16(&[wparam.0 as u16]) {
+                // CrawRAD patch: a character outside the BMP (an emoji)
+                // arrives as two WM_CHARs, one per UTF-16 surrogate; each half
+                // alone fails `from_utf16`, so both were dropped.
+                if let Some(utf8) = utf16_unit(&mut window.pending_high_surrogate, wparam.0 as u16) {
                     let char_code = utf8.chars().next().unwrap();
                     if char_code >= ' ' {
                         window.do_callback(
