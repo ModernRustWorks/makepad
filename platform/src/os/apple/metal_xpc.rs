@@ -101,7 +101,7 @@ use std::io::prelude::*;
 pub fn insane_debug_out(what: &str) {
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open("/Users/me/makepad/edit_repo/insane.log")
+        .open("/Users/admin/makepad/edit_repo/insane.log")
         .unwrap();
     
     let _ = file.write_all(format!("{}\n", what).as_bytes());

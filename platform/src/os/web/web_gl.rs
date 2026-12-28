@@ -151,6 +151,10 @@ impl Cx {
                     self.os.vaos += 1;
                 }
                 
+                // CrawRAD patch (#313): the shader is compared with the id that is
+                // stored below, as in upstream's 1.0.0 tag. The published crate
+                // compares the other numbering: a recycled draw item keeps the
+                // layout of its old shader whenever the two happen to be equal.
                 let vao = draw_item.os.vao.as_mut().unwrap();
                 
                 if vao.inst_vb_id != draw_item.os.inst_vb_id
