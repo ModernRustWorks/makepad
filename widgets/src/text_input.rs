@@ -1145,7 +1145,7 @@ impl TextInput {
 
     /// Where a key that goes further than one letter takes the caret: the ends of the
     /// line or of the text, or the next word. `None` for any other key.
-    fn caret_leap(&self, key: &KeyEvent) -> Option<Cursor> {
+    pub fn caret_leap(&self, key: &KeyEvent) -> Option<Cursor> {
         let KeyModifiers { control, alt, logo, .. } = key.modifiers;
         let apple = cfg!(any(target_os = "macos", target_os = "ios"));
         let plain = !control && !alt && !logo;
