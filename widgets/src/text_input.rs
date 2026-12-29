@@ -1143,6 +1143,66 @@ impl TextInput {
         );
     }
 
+    /// Where a key that goes further than one letter takes the caret: the ends of the
+    /// line or of the text, or the next word. `None` for any other key.
+    fn caret_leap(&self, key: &KeyEvent) -> Option<Cursor> {
+        let KeyModifiers { control, alt, logo, .. } = key.modifiers;
+        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        let plain = !control && !alt && !logo;
+        let by_line = apple && logo && !control && !alt;
+        let by_word = by_word(&key.modifiers);
+        let whole = by_line || (control && !alt && !logo);
+        let at = self.selection.cursor;
+        let to = |index, prefer_next_row| Some(Cursor { index, prefer_next_row });
+        match key.key_code {
+            KeyCode::Home if plain => self.end_of_row(f32::NEG_INFINITY),
+            KeyCode::End if plain => self.end_of_row(f32::INFINITY),
+            KeyCode::ArrowLeft if by_line => self.end_of_row(f32::NEG_INFINITY),
+            KeyCode::ArrowRight if by_line => self.end_of_row(f32::INFINITY),
+            KeyCode::Home if whole => to(0, true),
+            KeyCode::End if whole => to(self.text.len(), false),
+            KeyCode::ArrowUp if by_line => to(0, true),
+            KeyCode::ArrowDown if by_line => to(self.text.len(), false),
+            KeyCode::ArrowLeft if by_word => to(self.word_before(at.index), true),
+            KeyCode::ArrowRight if by_word => to(self.word_after(at.index), false),
+            _ => None,
+        }
+    }
+
+    /// The end of the caret's row that is on the side of `x`.
+    fn end_of_row(&self, x: f32) -> Option<Cursor> {
+        let prefer_next_row = x < 0.0;
+        if let Ok(position) = self.cursor_to_position(self.selection.cursor) {
+            let row_index = position.row_index;
+            let end = self.position_to_cursor(CursorPosition { row_index, x_in_lpxs: x }).ok()?;
+            return Some(Cursor { index: end.index, prefer_next_row });
+        }
+        // What was just typed is not laid out yet: the ends of the line it is in.
+        let (before, after) = self.text.split_at(self.selection.cursor.index);
+        let index = if prefer_next_row {
+            before.rfind('\n').map_or(0, |line| line + 1)
+        } else {
+            before.len() + after.find('\n').unwrap_or(after.len())
+        };
+        Some(Cursor { index, prefer_next_row })
+    }
+
+    /// The start of the word before `index`. A password shows no words: its start.
+    fn word_before(&self, index: usize) -> usize {
+        if self.is_password {
+            return 0;
+        }
+        word_starts(&self.text).take_while(|start| *start < index).last().unwrap_or(0)
+    }
+
+    /// The start of the word after `index`. A password shows no words: its end.
+    fn word_after(&self, index: usize) -> usize {
+        if self.is_password {
+            return self.text.len();
+        }
+        word_starts(&self.text).find(|start| *start > index).unwrap_or(self.text.len())
+    }
+
     pub fn move_cursor_up(&mut self, cx: &mut Cx, keep_selection: bool) -> Result<(), ()> {
         let position = self.cursor_to_position(self.selection.cursor)?;
         self.set_cursor(
@@ -1404,6 +1464,13 @@ impl Widget for TextInput {
                 cx.hide_text_ime();
                 cx.widget_action(uid, &scope.path, TextInputAction::KeyFocusLost);
             }
+            // CrawRAD patch: the keys that go further than one letter.
+            Hit::KeyDown(ref key) if self.caret_leap(key).is_some() => {
+                self.reset_blink_timer(cx);
+                if let Some(cursor) = self.caret_leap(key) {
+                    self.set_cursor(cx, cursor, key.modifiers.shift);
+                }
+            }
             Hit::KeyDown(KeyEvent {
                 key_code: KeyCode::ArrowLeft,
                 modifiers: KeyModifiers {
@@ -1578,13 +1645,18 @@ impl Widget for TextInput {
             }
             Hit::KeyDown(KeyEvent {
                 key_code: KeyCode::Backspace,
+                modifiers,
                 ..
             }) if !self.is_read_only => {
                 self.reset_blink_timer(cx);
                 let mut start = self.selection.start().index;
                 let end = self.selection.end().index;
                 if start == end {
-                    start = prev_grapheme_boundary(&self.text, start);
+                    start = if by_word(&modifiers) {
+                        self.word_before(start)
+                    } else {
+                        prev_grapheme_boundary(&self.text, start)
+                    };
                 }
                 self.create_or_extend_edit_group(EditKind::Backspace);
                 self.apply_edit(
@@ -1600,13 +1672,18 @@ impl Widget for TextInput {
             }
             Hit::KeyDown(KeyEvent {
                 key_code: KeyCode::Delete,
+                modifiers,
                 ..
             }) if !self.is_read_only => {
                 self.reset_blink_timer(cx);
                 let start = self.selection.start().index;
                 let mut end = self.selection.end().index;
                 if start == end {
-                    end = next_grapheme_boundary(&self.text, end);
+                    end = if by_word(&modifiers) {
+                        self.word_after(end)
+                    } else {
+                        next_grapheme_boundary(&self.text, end)
+                    };
                 }
                 self.create_or_extend_edit_group(EditKind::Delete);
                 self.apply_edit(
@@ -2053,6 +2130,23 @@ impl Edit {
             replace_with: text[self.start..self.end].to_string(),
         }
     }
+}
+
+/// Whether the modifiers ask for a whole word: Option on an Apple system, Ctrl elsewhere.
+fn by_word(modifiers: &KeyModifiers) -> bool {
+    let KeyModifiers { control, alt, logo, .. } = *modifiers;
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        alt && !control && !logo
+    } else {
+        control && !alt && !logo
+    }
+}
+
+/// Where each word, or run of signs, of the text starts.
+fn word_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    text.split_word_bound_indices()
+        .filter(|(_, piece)| !piece.trim().is_empty())
+        .map(|(start, _)| start)
 }
 
 fn prev_grapheme_boundary(text: &str, index: usize) -> usize {
