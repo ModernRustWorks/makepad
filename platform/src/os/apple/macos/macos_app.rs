@@ -127,7 +127,7 @@ pub struct MacosApp {
     #[allow(unused)]
     pasteboard: ObjcId,
     startup_focus_hack_ran: bool,
-    event_callback: Option<Box<dyn FnMut(MacosEvent) -> EventFlow >>,
+    pub(crate) event_callback: Option<Box<dyn FnMut(MacosEvent) -> EventFlow >>,
     event_flow: EventFlow,
     
     pub cursors: HashMap<MouseCursor, ObjcId>,
