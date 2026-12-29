@@ -687,7 +687,11 @@ impl LaidoutText {
     pub fn cursor_to_position(&self, cursor: Cursor) -> CursorPosition {
         let row_index = self.cursor_to_row_index(cursor);
         let row = &self.rows[row_index];
-        let x_in_lpxs = row.index_to_x_in_lpxs(cursor.index - row.text.start_in_parent());
+        // CrawRAD patch: a position is measured from the text, and not from its row: the
+        // rows of an aligned text start further in, and the caret, the selection and
+        // the click of a right-aligned field stood where the text would be on the left.
+        let x_in_lpxs = row.origin_in_lpxs.x
+            + row.index_to_x_in_lpxs(cursor.index - row.text.start_in_parent());
         CursorPosition {
             row_index,
             x_in_lpxs,
@@ -734,7 +738,7 @@ impl LaidoutText {
 
     pub fn position_to_cursor(&self, position: CursorPosition) -> Cursor {
         let row = &self.rows[position.row_index];
-        let index = row.x_in_lpxs_to_index(position.x_in_lpxs);
+        let index = row.x_in_lpxs_to_index(position.x_in_lpxs - row.origin_in_lpxs.x);
         Cursor {
             index: row.text.start_in_parent() + index,
             prefer_next_row: if index == 0 { true } else { false },
@@ -769,7 +773,7 @@ impl LaidoutText {
                     start_row.origin_in_lpxs.y - start_row.ascender_in_lpxs,
                 ),
                 Size::new(
-                    start_row.width_in_lpxs - start_x_in_lpxs,
+                    start_row.origin_in_lpxs.x + start_row.width_in_lpxs - start_x_in_lpxs,
                     start_row.ascender_in_lpxs - start_row.descender_in_lpxs,
                 ),
             ));
@@ -787,9 +791,12 @@ impl LaidoutText {
                 ));
             }
             rects_in_lpxs.push(Rect::new(
-                Point::new(0.0, end_row.origin_in_lpxs.y - end_row.ascender_in_lpxs),
+                Point::new(
+                    end_row.origin_in_lpxs.x,
+                    end_row.origin_in_lpxs.y - end_row.ascender_in_lpxs,
+                ),
                 Size::new(
-                    end_x_in_lpxs,
+                    end_x_in_lpxs - end_row.origin_in_lpxs.x,
                     end_row.ascender_in_lpxs - end_row.descender_in_lpxs,
                 ),
             ));
